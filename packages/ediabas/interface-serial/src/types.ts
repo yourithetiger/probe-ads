@@ -136,4 +136,16 @@ export type SerialInterfaceConfig = {
    * `0` or `undefined` to skip the apply call entirely.
    */
   latencyTimerMs?: number;
+  /**
+   * ADS interface (FTDI RS232 cable + ADS level shifter, e.g. a discrete
+   * breadboard). Disables the K+DCAN probe and enables concept 2 (KWP1281)
+   * with 5-baud wake by break, DTR held high, echo checked on every byte.
+   */
+  ads?: {
+    enabled?: boolean;
+    /** DTR drives the L-line enable through an inverting stage. */
+    invertDtr?: boolean;
+    /** Receives every formatted trace line (TX / ECHO / RX / DTR …) live. */
+    traceSink?: (line: string) => void;
+  };
 };

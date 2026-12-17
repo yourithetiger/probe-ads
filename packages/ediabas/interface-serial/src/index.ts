@@ -3,6 +3,7 @@ export { MockSerialTransport } from "./mockSerialTransport.js";
 export { WebSerialTransport, type WebSerialPortLike } from "./webSerialTransport.js";
 export { SerialInterface } from "./SerialInterface.js";
 export * from "./kdcan/index.js";
+export * from "./ads/index.js";
 export {
   SerialCommParameterIds,
   SerialInitModes,

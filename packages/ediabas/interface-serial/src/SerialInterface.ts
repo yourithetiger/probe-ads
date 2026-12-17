@@ -1,6 +1,7 @@
 import { utf8ToCp1252 } from "@emdzej/probe-ediabas-core";
 import { EdiabasInterface, EdiabasTimeoutError } from "@emdzej/probe-ediabas-interface-base";
 import { IsoTpFrameTypes, parseIsoTpFrame } from "@emdzej/probe-ediabas-protocol-uds";
+import { AdsTrace, Kwp1281Session } from "./ads/index.js";
 import { SerialTimeoutError } from "./errors.js";
 import { applyFtdiLatencyTimer } from "./ftdiLatencyTimer.js";
 // `NodeSerialTransport` is imported lazily inside the constructor so the
@@ -75,7 +76,7 @@ const SerialTiming = {
 } as const;
 
 export class SerialInterface extends EdiabasInterface {
-  private readonly config: Required<Omit<SerialInterfaceConfig, "transport" | "probeAdapterOnConnect">> & {
+  private readonly config: Required<Omit<SerialInterfaceConfig, "transport" | "probeAdapterOnConnect" | "ads">> & {
     probeAdapterOnConnect: boolean;
   };
   private readonly transport: SerialTransport;
@@ -94,6 +95,11 @@ export class SerialInterface extends EdiabasInterface {
   private dcanSession: DcanSession | null = null;
   private ds2Session: Ds2Session | null = null;
   private ds2ConceptId: Ds2ConceptId | null = null;
+  /** Concept 2 (ISO 9141 / KWP1281) session, only over an ADS interface. */
+  private kwp1281Session: Kwp1281Session | null = null;
+  private kwp1281Params: string | null = null;
+  /** Timestamped TX/ECHO/RX/DTR trace of the ADS driver. */
+  readonly adsTrace: AdsTrace;
   /**
    * Number of additional retries on transient send/receive failures. The BEST2
    * `xreps N` opcode lands here via the CommunicationInterface forwarder. C#
@@ -161,6 +167,39 @@ export class SerialInterface extends EdiabasInterface {
       );
     }
     this.transport = merged.transport;
+    this.adsConfig = { enabled: config.ads?.enabled ?? false, invertDtr: config.ads?.invertDtr ?? false };
+    this.adsTrace = new AdsTrace({ sink: config.ads?.traceSink });
+  }
+
+  private readonly adsConfig: { enabled: boolean; invertDtr: boolean };
+
+  /** True when the cable is an FTDI driving an ADS interface (no K+DCAN probe). */
+  isAdsMode(): boolean {
+    return this.adsConfig.enabled;
+  }
+
+  /** Whole ADS trace as text (one timestamped line per TX/ECHO/RX/DTR event). */
+  getAdsTrace(): string {
+    return this.adsTrace.format();
+  }
+
+  clearAdsTrace(): void {
+    this.adsTrace.clear();
+  }
+
+  /** Key bytes for `xkeyb`: KWP1281 (KW1, KW2, 09, 03, ID blocks) or K-line KWP2000. */
+  getKeyBytes(): Uint8Array {
+    if (this.kwp1281Session) return this.kwp1281Session.getKeyBytes();
+    return this.klineKeyBytes ? this.klineKeyBytes.slice() : new Uint8Array(0);
+  }
+
+  private async dropKwp1281Session(): Promise<void> {
+    const session = this.kwp1281Session;
+    this.kwp1281Session = null;
+    this.kwp1281Params = null;
+    if (session) {
+      await session.finish();
+    }
   }
 
   async connect(): Promise<void> {
@@ -170,6 +209,10 @@ export class SerialInterface extends EdiabasInterface {
     // If we'll probe the adapter, open at 115200 8N1 (K+DCAN command baud).
     // Otherwise honour the caller's UART config — that path supports plain FTDI
     // passthrough where the program drives baud/parity directly.
+    if (this.adsConfig.enabled) {
+      // ADS breadboard behind a plain FTDI: there is no adapter to probe.
+      this.config.probeAdapterOnConnect = false;
+    }
     const transportConfig: SerialTransportConfig = this.config.probeAdapterOnConnect
       ? { baudRate: 115200, dataBits: 8, parity: "none", stopBits: 1 }
       : {
@@ -282,6 +325,7 @@ export class SerialInterface extends EdiabasInterface {
     if (this.frequentModeActive) {
       await this.stopFrequent();
     }
+    await this.dropKwp1281Session();
     await this.transport.close();
     this.connected = false;
     this.kwpSession = null;
@@ -546,6 +590,10 @@ export class SerialInterface extends EdiabasInterface {
   }
 
   async rawData(request: Uint8Array): Promise<Uint8Array> {
+    if (this.kwp1281Session) {
+      const blocks = this.answerLength !== null && this.answerLength > 0 ? this.answerLength : 1;
+      return this.kwp1281Session.transmit(this.transport, request, blocks);
+    }
     if (this.ds2Session) {
       // K-line write goes through the wrapped transport when a K+DCAN adapter is
       // present, so the cable knows what baud/parity to drive on its K-line side.
@@ -633,10 +681,16 @@ export class SerialInterface extends EdiabasInterface {
     this.adapterWrappedTransport = null;
 
     if (parameters.length === 0) {
+      await this.dropKwp1281Session();
       return;
     }
 
     const concept = parameters[0] >>> 0;
+    if (concept === 0x0002) {
+      await this.configureKwp1281(parameters);
+      return;
+    }
+    await this.dropKwp1281Session();
     if (concept === 0x0001 || concept === 0x0005 || concept === 0x0006) {
       if (parameters.length < 8) {
         throw new Error(`DS2: comm parameter array too short (${parameters.length} < 8)`);
@@ -742,6 +796,45 @@ export class SerialInterface extends EdiabasInterface {
     // For now, store known indexed values to satisfy the legacy setParameter flow.
     if (parameters.length >= 1) this.commParameter.protocol = parameters[0];
     if (parameters.length >= 2) this.commParameter.testerAddress = parameters[1];
+  }
+
+  /**
+   * Concept 2 — ISO 9141 / KWP1281 (EdiabasLib `TransKwp1281`). Only works on
+   * an ADS interface (FTDI + ADS breadboard): a K+DCAN cable cannot do the
+   * 5-baud wake with per-byte complement acks this protocol needs.
+   *   [0] 0x0002  [1] baud  [2] wake address  [5] ParTimeoutStd
+   *   [6] ParRegenTime  [7] ParTimeoutTelEnd
+   */
+  private async configureKwp1281(parameters: number[]): Promise<void> {
+    if (parameters.length < 7) {
+      throw new Error(`KWP1281: comm parameter array too short (${parameters.length} < 7)`);
+    }
+    if (this.isKDCanAdapter) {
+      throw new Error("Concept 2 (KWP1281) needs an ADS interface; K+DCAN cables are not supported");
+    }
+    const key = JSON.stringify(parameters.slice(0, 8));
+    if (this.kwp1281Session && this.kwp1281Params === key) {
+      // Same INITIALISIERUNG again: keep the live link instead of waking the ECU twice.
+      return;
+    }
+    await this.dropKwp1281Session();
+    this.answerLength = null;
+    this.kwp1281Session = new Kwp1281Session({
+      wakeAddress: parameters[2] & 0xff,
+      baudRate: parameters[1] || 9600,
+      timeoutStdMs: parameters[5] || undefined,
+      invertDtr: this.adsConfig.invertDtr,
+      trace: this.adsTrace
+    });
+    this.kwp1281Params = key;
+    this.adsTrace.info(
+      `concept 2 (KWP1281) wake 0x${(parameters[2] & 0xff).toString(16).padStart(2, "0")} baud ${parameters[1] || 9600}`
+    );
+  }
+
+  /** True if a concept 2 (KWP1281 over ADS) session is configured. */
+  hasKwp1281Session(): boolean {
+    return this.kwp1281Session !== null;
   }
 
   /** Whether the connection is going through a smart K+DCAN adapter (vs raw FTDI). */
