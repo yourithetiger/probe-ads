@@ -5,6 +5,7 @@
    */
   import { Button } from "@emdzej/forma-svelte";
   import { cable } from "./cable.svelte";
+  import { adsTrace, downloadAdsTrace } from "./ads-trace.svelte";
   import { isEmbedded } from "./embedded";
   import type { LaneInfo } from "./broker";
 
@@ -106,6 +107,13 @@
       ><path d="M9 2.5v4 M15 2.5v4 M6.5 6.5h11v4.5a5.5 5.5 0 0 1-11 0z M12 16.5v5" /></svg
     >Connect
   </Button>
+{/if}
+{#if adsTrace.available}
+  <button
+    class="rounded-md border border-line px-2 py-1 text-xs text-muted transition hover:bg-sunk hover:text-ink"
+    title="Save the ADS wire trace (TX / ECHO / RX / DTR, timestamped)"
+    onclick={downloadAdsTrace}
+  >ADS trace</button>
 {/if}
 {#if status.kind === "error" && !open}
   <span class="max-w-64 truncate text-red-500" title={status.message}>{status.message}</span>

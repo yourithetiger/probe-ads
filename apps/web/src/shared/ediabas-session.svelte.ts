@@ -1,3 +1,4 @@
+import { adsTraceSink, setAdsTraceSource } from './ads-trace.svelte';
 import { type CsDirectory } from "@emdzej/csfs-core";
 import { attachLane, followLane, isLineLeased, registerConnector, type LaneHook } from "./broker";
 import { EmbeddedEdiabas, EdiabasClient } from '@emdzej/probe-ediabas-client';
@@ -154,6 +155,8 @@ export function createEdiabasSession(owner: string, app: SessionApp) {
 
       if (app.config.interface === 'webserial') {
         await connectWebSerialImpl(opts.port);
+      } else if (app.config.interface === 'ads') {
+        await connectWebSerialImpl(opts.port, true);
       } else if (app.config.interface === 'j2534') {
         await connectJ2534Impl();
       } else if (app.config.interface === 'gateway') {
@@ -170,7 +173,7 @@ export function createEdiabasSession(owner: string, app: SessionApp) {
   }
 
   /** `reuse`: the port the cable had before a raw lease, reopened without the picker. */
-  async function connectWebSerialImpl(reuse?: WebSerialPortLike): Promise<void> {
+  async function connectWebSerialImpl(reuse?: WebSerialPortLike, ads = false): Promise<void> {
     const serial = getNavigatorSerial();
     if (!serial) {
       throw new Error('Web Serial unavailable — use Chrome / Edge / Opera over HTTPS or localhost.');
@@ -192,6 +195,29 @@ export function createEdiabasSession(owner: string, app: SessionApp) {
     // survive reloads. Defaults match the K+DCAN-cable consensus that
     // inpax-web ships.
     const s = app.config.serial ?? {};
+    if (ads) {
+      // FTDI + ADS: no K+DCAN probe, 9600 8N1 until the SGBD's concept takes over.
+      const iface = new SerialInterface({
+        port: 'webserial',
+        baudRate: 9600,
+        dataBits: 8,
+        parity: 'none',
+        stopBits: 1,
+        timeoutMs: s.timeoutMs ?? 5000,
+        transport: new WebSerialTransport(port),
+        probeAdapterOnConnect: false,
+        ads: { enabled: true, invertDtr: s.adsInvertDtr ?? false, traceSink: adsTraceSink },
+      });
+      setAdsTraceSource(iface);
+      await startEmbeddedSession(iface, async () => {
+        try {
+          await (port as unknown as { close?: () => Promise<void> }).close?.();
+        } catch {
+          /* swallow */
+        }
+      }, `ADS · ${portLabelFromWebSerial(port)}`, { port, resume: () => connect({ port }) });
+      return;
+    }
     const iface = new SerialInterface({
       port: 'webserial',
       baudRate: s.baudRate ?? 115200,

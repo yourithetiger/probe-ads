@@ -45,6 +45,7 @@
     const c = sharedConfig;
     if (c.mode === "client") return c.connectionMethod === "connect" ? "Bimmerz Connect relay" : `Server ${c.serverUrl ?? ""}`;
     if (c.interface === "webserial") return `Web Serial @ ${c.serial?.baudRate ?? 115200}`;
+    if (c.interface === "ads") return "ADS (FTDI RS232)";
     if (c.interface === "j2534") return "J2534 (OpenPort 2.0)";
     return `Gateway ${c.gateway?.url ?? ""}`;
   });

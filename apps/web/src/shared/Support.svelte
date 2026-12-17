@@ -79,7 +79,7 @@
     const s = cable.status;
     const c = sharedConfig;
     const via =
-      c.mode === "client" ? "client" : c.interface === "webserial" ? "Web Serial" : c.interface === "j2534" ? "J2534" : "gateway";
+      c.mode === "client" ? "client" : c.interface === "webserial" ? "Web Serial" : c.interface === "ads" ? "ADS" : c.interface === "j2534" ? "J2534" : "gateway";
     if (s.kind === "connected") return `connected: ${s.portInfo} (${via})`;
     if (s.kind === "error") return `error (${via})`;
     return `${s.kind} (${via})`;

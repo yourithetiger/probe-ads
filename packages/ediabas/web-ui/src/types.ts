@@ -13,7 +13,7 @@ export type AppMode = "embedded" | "client";
 export type ClientConnectionMethod = "direct" | "connect";
 
 /** Which transport the app uses to reach the ECU. */
-export type InterfaceType = "webserial" | "j2534" | "gateway";
+export type InterfaceType = "webserial" | "ads" | "j2534" | "gateway";
 
 /** Framing-level protocol over a raw serial / K-line stream. */
 export type SerialProtocol = "uart" | "kwp" | "isotp" | "tp20";
@@ -34,6 +34,8 @@ export interface SerialConfig {
   /** Hex string ("0x7E8"). Only used for `isotp`. */
   ecuCanId?: string;
   timeoutMs?: number;
+  /** ADS interface only: DTR drives the L-line enable through an inverter. */
+  adsInvertDtr?: boolean;
 }
 
 export interface GatewayConfig {

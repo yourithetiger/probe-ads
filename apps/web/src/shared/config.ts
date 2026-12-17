@@ -18,7 +18,7 @@
 
 import { isEmbedded, embeddedEndpoints } from "./embedded";
 
-export type InterfaceType = "webserial" | "j2534" | "gateway";
+export type InterfaceType = "webserial" | "ads" | "j2534" | "gateway";
 export type SerialProtocol = "uart" | "kwp" | "isotp" | "tp20";
 export type SerialInitMode = "fast" | "five-baud";
 
@@ -136,6 +136,8 @@ export interface WebConfig {
      * — the probe will time out and the connection falls back, but it slows startup.
      */
     probeAdapterOnConnect?: boolean;
+    /** ADS interface only: DTR drives the L-line enable through an inverter. */
+    adsInvertDtr?: boolean;
   };
   gateway?: {
     /**
@@ -224,6 +226,7 @@ export function loadConfig(): WebConfig {
              the UI doesn't show a phantom selection. */
           const iface: InterfaceType =
             parsed.interface === "webserial" ||
+            parsed.interface === "ads" ||
             parsed.interface === "j2534" ||
             parsed.interface === "gateway"
               ? parsed.interface

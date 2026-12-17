@@ -15,7 +15,7 @@
     available?: readonly InterfaceType[];
   }
 
-  let { config = $bindable(), available = ["webserial", "j2534", "gateway"] }: Props = $props();
+  let { config = $bindable(), available = ["webserial", "ads", "j2534", "gateway"] }: Props = $props();
 
   function setInterface(value: InterfaceType): void {
     config = { ...config, interface: value };
@@ -34,6 +34,7 @@
 
   const INTERFACE_LABELS: Record<InterfaceType, string> = {
     webserial: "Web Serial — K+DCAN cable (local)",
+    ads: "Web Serial — ADS interface (FTDI RS232 + ADS)",
     j2534: "J2534 — Tactrix OpenPort 2.0",
     gateway: "Gateway — remote ediabasx host",
   };
@@ -59,7 +60,7 @@
         <option value={iface}>{INTERFACE_LABELS[iface]}</option>
       {/each}
     </select>
-    {#if (config.interface === "webserial" || config.interface === "j2534") && !webSerialAvailable}
+    {#if (config.interface === "webserial" || config.interface === "ads" || config.interface === "j2534") && !webSerialAvailable}
       <p class="mt-1 text-xs text-red-500">
         Web Serial is not available in this browser. Use Chrome / Edge / Opera /
         Brave on desktop, served over HTTPS or localhost.
@@ -172,6 +173,28 @@
           </label>
         {/if}
       </div>
+    </fieldset>
+  {/if}
+
+  <!-- ADS interface: FTDI RS232 cable + ADS level shifter (old K/L-line cars) -->
+  {#if config.interface === "ads"}
+    <fieldset class="space-y-2 rounded-xl border border-line bg-sunk/40 p-4">
+      <legend class="px-1 text-xs font-semibold uppercase tracking-wider text-faint">
+        ADS · FTDI RS232
+      </legend>
+      <p class="text-xs text-muted">
+        For ECUs that need the BMW ADS interface (ISO 9141 / KWP1281, concept 2,
+        e.g. DDE 2.1). The 5-baud wake is sent as a UART break on TXD with DTR
+        held high; every byte is read back from the K-line echo and checked.
+        Speed (9600 / 10400) is detected from the ECU's sync byte. Experimental:
+        save the trace after each attempt.
+      </p>
+      {#if config.serial}
+        <label class="flex items-center gap-2 text-xs text-muted">
+          <input type="checkbox" bind:checked={config.serial.adsInvertDtr} />
+          Invert DTR (L-line enable through an inverting stage)
+        </label>
+      {/if}
     </fieldset>
   {/if}
 
