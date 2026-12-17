@@ -34,8 +34,14 @@ export interface SerialConfig {
   /** Hex string ("0x7E8"). Only used for `isotp`. */
   ecuCanId?: string;
   timeoutMs?: number;
-  /** ADS interface only: DTR drives the L-line enable through an inverter. */
+  /** ADS interface only: extra inverting stage on DTR. */
   adsInvertDtr?: boolean;
+  /** ADS interface only: line for the 5-baud wake address (default L). */
+  adsWakeLine?: "K" | "L";
+  /** ADS interface only: line for data bytes (default K, DTR high per byte). */
+  adsSendLine?: "K" | "L";
+  /** ADS interface only: DTR hold after each byte's stop bit, ms (default 0.3). */
+  adsDtrHoldMs?: number;
 }
 
 export interface GatewayConfig {

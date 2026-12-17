@@ -137,14 +137,21 @@ export type SerialInterfaceConfig = {
    */
   latencyTimerMs?: number;
   /**
-   * ADS interface (FTDI RS232 cable + ADS level shifter, e.g. a discrete
-   * breadboard). Disables the K+DCAN probe and enables concept 2 (KWP1281)
-   * with 5-baud wake by break, DTR held high, echo checked on every byte.
+   * Classic BMW ADS interface (FTDI RS232 cable + discrete transistor
+   * interface). DTR selects the direction: high = TXD drives K and RXD is
+   * clamped (no echo), low = RXD follows K and TXD drives L. Disables the
+   * K+DCAN probe and enables concept 2 (KWP1281).
    */
   ads?: {
     enabled?: boolean;
-    /** DTR drives the L-line enable through an inverting stage. */
+    /** Extra inverting stage on DTR. */
     invertDtr?: boolean;
+    /** Line for the 5-baud wake address. Default "L" (EdiabasLib). */
+    wakeLine?: "K" | "L";
+    /** Line for data bytes. Default "K" (DTR high per byte). */
+    sendLine?: "K" | "L";
+    /** DTR stays high this long after a byte's stop bit. Default 0.3 ms. */
+    dtrHoldMs?: number;
     /** Receives every formatted trace line (TX / ECHO / RX / DTR …) live. */
     traceSink?: (line: string) => void;
   };

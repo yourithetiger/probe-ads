@@ -184,16 +184,50 @@
       </legend>
       <p class="text-xs text-muted">
         For ECUs that need the BMW ADS interface (ISO 9141 / KWP1281, concept 2,
-        e.g. DDE 2.1). The 5-baud wake is sent as a UART break on TXD with DTR
-        held high; every byte is read back from the K-line echo and checked.
-        Speed (9600 / 10400) is detected from the ECU's sync byte. Experimental:
-        save the trace after each attempt.
+        e.g. DDE 2.1). DTR picks the direction: high sends TXD on K (nothing is
+        received, no echo), low listens to K and puts TXD on L. The 5-baud wake
+        is a UART break on TXD; each byte on K is sent with DTR high, dropped
+        right after the stop bit. Speed (9600 / 10400) comes from the ECU's
+        sync byte. Experimental: save the trace after each attempt.
       </p>
       {#if config.serial}
-        <label class="flex items-center gap-2 text-xs text-muted">
-          <input type="checkbox" bind:checked={config.serial.adsInvertDtr} />
-          Invert DTR (L-line enable through an inverting stage)
-        </label>
+        <div class="grid grid-cols-2 gap-3">
+          <label class="text-xs text-muted">
+            Wake address on
+            <select
+              class="mt-0.5 w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-sm text-ink focus:border-primary-hi focus:outline-hidden focus:ring-2 focus:ring-primary-hi/20"
+              bind:value={config.serial.adsWakeLine}
+            >
+              <option value="L">L line (DTR low) — default</option>
+              <option value="K">K line (DTR high)</option>
+            </select>
+          </label>
+          <label class="text-xs text-muted">
+            Data bytes on
+            <select
+              class="mt-0.5 w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-sm text-ink focus:border-primary-hi focus:outline-hidden focus:ring-2 focus:ring-primary-hi/20"
+              bind:value={config.serial.adsSendLine}
+            >
+              <option value="K">K line (DTR high per byte) — default</option>
+              <option value="L">L line (DTR stays low)</option>
+            </select>
+          </label>
+          <label class="text-xs text-muted">
+            DTR hold after byte (ms)
+            <input
+              type="number"
+              step="0.1"
+              min="0"
+              placeholder="0.3"
+              class="mt-0.5 w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-sm text-ink focus:border-primary-hi focus:outline-hidden focus:ring-2 focus:ring-primary-hi/20"
+              bind:value={config.serial.adsDtrHoldMs}
+            />
+          </label>
+          <label class="flex items-center gap-2 self-end text-xs text-muted">
+            <input type="checkbox" bind:checked={config.serial.adsInvertDtr} />
+            Invert DTR (extra inverting stage)
+          </label>
+        </div>
       {/if}
     </fieldset>
   {/if}

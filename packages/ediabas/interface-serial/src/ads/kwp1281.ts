@@ -6,10 +6,13 @@
  * `IdleKwp1281` / `FinishKwp1281` (non auto-mode path), adapted to a
  * dumb FTDI + ADS breadboard:
  *
- *   - wake-up: 5-baud address with UART break on TXD, DTR held high and
- *     fixed for the whole session (it never toggles per byte);
- *   - every byte we send comes back as a local echo, which is read and
- *     checked before waiting for the ECU (see `AdsLine`);
+ *   - wake-up: 5-baud address with UART break on TXD, on L by default
+ *     (DTR low, as EdiabasLib `SendWakeAddress5Baud(addr, setDtr=false)`),
+ *     or on K (DTR high) as an option;
+ *   - every byte for the ECU goes out on K with DTR high, and DTR drops
+ *     right after its stop bit so the ECU's answer can be received
+ *     (EdiabasLib `ParSendSetDtr = true`). The ADS clamps RXD while DTR is
+ *     high: there is no local echo (see `AdsLine`);
  *   - the sync byte decides the speed: 0x55 at the current baud is
  *     accepted, a byte matching `(b & 0x87) == 0x85` read at 9600 means
  *     the ECU talks 10400 and the wake is retried at 10400 (Web Serial
@@ -24,7 +27,7 @@
  */
 
 import type { SerialTransport } from "../types.js";
-import { AdsLine, hexByte } from "./adsLine.js";
+import { AdsLine, hexByte, makeWaitPrecise, type AdsLineSelect } from "./adsLine.js";
 import { AdsError } from "./errors.js";
 import { AdsTrace } from "./trace.js";
 
@@ -42,8 +45,8 @@ export type Kwp1281Timing = {
   byteTimeoutMs: number;
   /** Extra receive budget for USB-serial latency (EdiabasLib `ObdAddRecTimeout`). */
   addRecTimeoutMs: number;
-  /** Budget for reading back our own echo. */
-  echoTimeoutMs: number;
+  /** DTR stays high this long after the computed end of a byte (EdiabasLib 0.3 ms). */
+  dtrHoldMs: number;
   /** Max wait for the 2 key bytes after sync. */
   keyByteTimeoutMs: number;
   /** Pause before each block we send (EdiabasLib sleeps 50 ms). */
@@ -61,7 +64,7 @@ export const DEFAULT_KWP1281_TIMING: Kwp1281Timing = {
   w4Ms: 40,
   byteTimeoutMs: 55,
   addRecTimeoutMs: 20,
-  echoTimeoutMs: 250,
+  dtrHoldMs: 0.3,
   keyByteTimeoutMs: 500,
   interBlockDelayMs: 50,
   initDelayMs: 2600,
@@ -76,19 +79,30 @@ export type Kwp1281SessionOptions = {
   baudRate?: number;
   /** CommParameter[5]: ParTimeoutStd, used as the W1 budget for the sync byte. */
   timeoutStdMs?: number;
-  /** Invert DTR (breadboards that drive the L-line enable through an inverter). */
+  /** Invert DTR (breadboards with an extra inverting stage on DTR). */
   invertDtr?: boolean;
+  /** Line that carries the 5-baud wake address. Default "L" (EdiabasLib). */
+  wakeLine?: AdsLineSelect;
+  /** Line that carries our data bytes. Default "K" (DTR toggled per byte). */
+  sendLine?: AdsLineSelect;
   /** Wake retries per baud before giving up. Default 1. */
   wakeAttemptsPerBaud?: number;
   trace?: AdsTrace;
   timing?: Partial<Kwp1281Timing>;
   delay?: (ms: number) => Promise<void>;
+  /** Sub-ms wait for the DTR drop. Defaults to timer + busy-wait on `now`. */
+  waitPrecise?: (ms: number) => Promise<void>;
   now?: () => number;
 };
 
 const SUPPORTED_BAUDS = [9600, 10400] as const;
 const MAX_BLOCK_RESTARTS = 3;
 const MAX_WAIT_FOR_ACK = 1000;
+
+function defaultNow(): number {
+  const perf = (globalThis as { performance?: { now(): number } }).performance;
+  return perf ? perf.now() : Date.now();
+}
 
 function defaultDelay(ms: number): Promise<void> {
   return ms <= 0 ? Promise.resolve() : new Promise((resolve) => setTimeout(resolve, ms));
@@ -100,6 +114,9 @@ export class Kwp1281Session {
   private readonly preferredBaud: number;
   private readonly timeoutStdMs: number;
   private readonly invertDtr: boolean;
+  private readonly wakeLine: AdsLineSelect;
+  private readonly sendLine: AdsLineSelect;
+  private readonly waitPrecise: (ms: number) => Promise<void>;
   private readonly wakeAttemptsPerBaud: number;
   private readonly timing: Kwp1281Timing;
   private readonly delay: (ms: number) => Promise<void>;
@@ -123,11 +140,14 @@ export class Kwp1281Session {
     this.preferredBaud = baud === 10400 ? 10400 : 9600;
     this.timeoutStdMs = options.timeoutStdMs && options.timeoutStdMs > 0 ? options.timeoutStdMs : 300;
     this.invertDtr = options.invertDtr ?? false;
+    this.wakeLine = options.wakeLine ?? "L";
+    this.sendLine = options.sendLine ?? "K";
     this.wakeAttemptsPerBaud = Math.max(1, options.wakeAttemptsPerBaud ?? 1);
     this.trace = options.trace ?? new AdsTrace();
     this.timing = { ...DEFAULT_KWP1281_TIMING, ...options.timing };
     this.delay = options.delay ?? defaultDelay;
-    this.now = options.now ?? (() => Date.now());
+    this.now = options.now ?? defaultNow;
+    this.waitPrecise = options.waitPrecise ?? makeWaitPrecise(this.now);
   }
 
   isEcuConnected(): boolean {
@@ -216,9 +236,10 @@ export class Kwp1281Session {
     if (this.transport === transport && this.line) return;
     this.transport = transport;
     this.line = new AdsLine(transport, this.trace, {
-      echoTimeoutMs: this.timing.echoTimeoutMs,
       invertDtr: this.invertDtr,
-      delay: this.delay
+      dtrHoldMs: this.timing.dtrHoldMs,
+      delay: this.delay,
+      waitPrecise: this.waitPrecise
     });
   }
 
@@ -265,12 +286,6 @@ export class Kwp1281Session {
           lastError = error as Error;
           this.trace.error(`wake at ${baud} failed: ${lastError.message}`);
           this.markComm();
-          if (error instanceof AdsError && (error.code === "IFH-0018" || error.code === "IFH-0003")) {
-            // Local echo missing or wrong: the interface itself is at fault,
-            // another speed will not help.
-            this.ecuConnected = false;
-            throw error;
-          }
         }
       }
     }
@@ -291,13 +306,13 @@ export class Kwp1281Session {
   private async wakeAt(line: AdsLine, baud: number): Promise<"ok" | "retry-10400"> {
     await line.configure(baud, "8N1 (wake)");
     this.currentBaud = baud;
-    await line.setDtr(true, "held high for wake and session");
+    await line.listen("idle");
     await line.purge();
-    await line.wake5Baud(this.wakeAddress, this.timing.bitTimeMs);
+    await line.wake5Baud(this.wakeAddress, this.timing.bitTimeMs, this.wakeLine);
     this.markComm();
 
-    // Sync byte. Break release can leave 0x00 framing bytes in the FIFO:
-    // skip them. Budget = stop bit + W1 (ParTimeoutStd) + USB latency.
+    // Sync byte. A wake on K can leave a 0x00 framing byte (break seen by
+    // the receiver as DTR drops): skip it. Budget = stop bit + W1 (ParTimeoutStd) + USB latency.
     const deadline = this.now() + this.timing.bitTimeMs + this.timeoutStdMs + this.timing.addRecTimeoutMs;
     let sync: number | null = null;
     for (;;) {
@@ -331,7 +346,7 @@ export class Kwp1281Session {
     this.keyBytes = Uint8Array.from([kw1 & 0x7f, kw2 & 0x7f, 0x09, 0x03]);
 
     await this.delay(this.timing.w4Ms);
-    await line.writeByte(~kw2 & 0xff, "~KW2");
+    await line.writeByte(~kw2 & 0xff, "~KW2", this.sendLine);
     this.markComm();
     return "ok";
   }
@@ -451,7 +466,7 @@ export class Kwp1281Session {
     for (;;) {
       let restart = false;
       for (let i = 0; i < len; i += 1) {
-        await line.writeByte(block[i]);
+        await line.writeByte(block[i], undefined, this.sendLine);
         const ack = await line.readByte(this.timing.byteTimeoutMs + this.timing.addRecTimeoutMs, "ack");
         if ((~ack & 0xff) !== (block[i] & 0xff)) {
           this.trace.error(`bad ack ${hexByte(ack)} for ${hexByte(block[i])}`);
@@ -465,7 +480,7 @@ export class Kwp1281Session {
         }
       }
       if (restart) continue;
-      await line.writeByte(KWP1281_BLOCK_END, "block end");
+      await line.writeByte(KWP1281_BLOCK_END, "block end", this.sendLine);
       this.markComm();
       return;
     }
@@ -492,7 +507,7 @@ export class Kwp1281Session {
       const block = [len];
       let restart = false;
       for (let i = 0; i < len; i += 1) {
-        await line.writeByte(~block[i] & 0xff);
+        await line.writeByte(~block[i] & 0xff, undefined, this.sendLine);
         const next = await line.tryReadByte(byteTimeout);
         if (next === null) {
           this.trace.error(`block byte ${i + 1}/${len} missing, restart`);

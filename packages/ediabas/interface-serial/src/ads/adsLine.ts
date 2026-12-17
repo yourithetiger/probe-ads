@@ -3,26 +3,45 @@ import type { SerialTransport } from "../types.js";
 import { AdsError } from "./errors.js";
 import type { AdsTrace } from "./trace.js";
 
+/** Which car line a TXD level change reaches (set by DTR on the ADS). */
+export type AdsLineSelect = "K" | "L";
+
 export type AdsLineOptions = {
-  /** Budget for reading back our own byte on the half-duplex K-line. */
-  readonly echoTimeoutMs: number;
-  /** Breadboards that drive the L-line enable through an inverting stage. */
+  /** Breadboards that drive DTR through an extra inverting stage. */
   readonly invertDtr?: boolean;
+  /**
+   * Extra time DTR stays high after the computed end of a byte, before it is
+   * dropped to listen (EdiabasLib `ObdDtrTimeCorrCom`, default 0.3 ms).
+   */
+  readonly dtrHoldMs: number;
   readonly delay: (ms: number) => Promise<void>;
+  /**
+   * Wait with sub-millisecond intent: used between the end of a write and the
+   * DTR drop. Defaults to a short timer plus a busy-wait on the clock.
+   */
+  readonly waitPrecise: (ms: number) => Promise<void>;
 };
 
 /**
- * Byte-level access to an ADS interface behind a plain FTDI cable.
+ * Byte-level access to a classic BMW ADS interface (FTDI RS232 cable +
+ * discrete transistor interface). DTR selects the direction:
  *
- * The ADS hardware echoes every byte the PC sends (K-line is half duplex and
- * the receiver is never switched off). Each `writeByte` therefore reads the
- * echo back immediately, checks it and records it in the trace, so callers
- * only ever see bytes that came from the ECU.
+ *   DTR high: TXD drives K (pin 20) through Q4/Q5, L is held off (Q7),
+ *             RXD is clamped (Q8): nothing is received, not even an echo.
+ *   DTR low : K is released and RXD follows K through the comparator
+ *             (Q1..Q3); TXD now drives L (pin 15) through Q6.
+ *
+ * So a byte for the ECU on K is sent with DTR high and DTR is dropped as
+ * soon as its stop bit is out, before the ECU starts answering. There is no
+ * local echo to read back. A byte on L can be sent with DTR low (the
+ * receiver keeps listening to K).
  */
 export class AdsLine {
   private readonly transport: SerialTransport;
   private readonly trace: AdsTrace;
   private readonly options: AdsLineOptions;
+  private baudRate = 9600;
+  private dtr: boolean | null = null;
 
   constructor(transport: SerialTransport, trace: AdsTrace, options: AdsLineOptions) {
     this.transport = transport;
@@ -32,12 +51,21 @@ export class AdsLine {
 
   async configure(baudRate: number, note?: string): Promise<void> {
     await this.transport.configure({ baudRate, dataBits: 8, parity: "none", stopBits: 1 });
+    this.baudRate = baudRate;
     this.trace.baud(baudRate, note ?? "8N1");
   }
 
+  /** Logical DTR (true = transmit on K). Inversion is applied here only. */
   async setDtr(level: boolean, note?: string): Promise<void> {
+    if (this.dtr === level) return;
     await this.transport.setDtr(this.options.invertDtr ? !level : level);
+    this.dtr = level;
     this.trace.dtr(level, note);
+  }
+
+  /** Receive mode: DTR low, RXD follows K. */
+  async listen(note?: string): Promise<void> {
+    await this.setDtr(false, note ?? "listen on K");
   }
 
   async purge(): Promise<void> {
@@ -45,59 +73,58 @@ export class AdsLine {
   }
 
   /**
-   * ISO 9141 5-baud wake-up of `address`, generated with UART break on TXD
-   * (the ADS breadboard turns TXD low into K and L low while DTR stays high).
-   * Consecutive equal bits are merged so a run of zeros is one continuous
-   * break with no glitch between bits. Returns at the start of the stop bit,
-   * which is when the ECU starts its W1 timer.
+   * ISO 9141 5-baud wake-up of `address` by UART break on TXD.
+   * `line` = "L": DTR low, TXD reaches L only (EdiabasLib concept 2 default).
+   * `line` = "K": DTR high, TXD reaches K only; DTR drops at the stop bit so
+   * the sync byte can be received.
+   * Consecutive equal bits are merged into one continuous break or idle.
+   * Returns at the start of the stop bit, with DTR low (listening).
    */
-  async wake5Baud(address: number, bitTimeMs: number): Promise<void> {
+  async wake5Baud(address: number, bitTimeMs: number, line: AdsLineSelect): Promise<void> {
+    await this.setDtr(line === "K", `wake on ${line}`);
     const bits = [0];
     for (let i = 0; i < 8; i += 1) bits.push((address >> i) & 1);
-    // Stop bit (1) is not played here: the line idles high after the last run.
     const runs: Array<{ level: number; count: number }> = [];
     for (const bit of bits) {
       const last = runs[runs.length - 1];
       if (last && last.level === bit) last.count += 1;
       else runs.push({ level: bit, count: 1 });
     }
-    this.trace.info(`5-baud wake 0x${(address & 0xff).toString(16).toUpperCase().padStart(2, "0")}`, [address]);
+    this.trace.info(`5-baud wake 0x${hexByte(address)} on ${line}`, [address]);
     for (const run of runs) {
       const ms = run.count * bitTimeMs;
       if (run.level === 0) {
-        this.trace.breakLow(ms);
+        this.trace.breakLow(ms, `${line} low`);
         await this.transport.setBreak(ms);
       } else {
-        this.trace.info(`TXD high ${ms} ms`);
+        this.trace.info(`TXD idle ${ms} ms (${line} high)`);
         await this.options.delay(ms);
       }
     }
-    this.trace.info("stop bit (TXD high), waiting for sync 0x55");
+    await this.listen("stop bit, listen for sync");
   }
 
-  /** Write one byte and consume its local echo. */
-  async writeByte(value: number, note?: string): Promise<void> {
+  /** UART time of `count` bytes at 8N1, in ms. */
+  byteTimeMs(count = 1): number {
+    return (10 * 1000 * count) / this.baudRate;
+  }
+
+  /**
+   * Send one byte to the ECU on `line` (default K). For K: DTR high, write,
+   * hold for the byte time + `dtrHoldMs`, DTR low. Returns in listen mode.
+   */
+  async writeByte(value: number, note?: string, line: AdsLineSelect = "K"): Promise<void> {
     const byte = value & 0xff;
-    await this.transport.write(Uint8Array.of(byte));
-    this.trace.tx([byte], note);
-    let echo: Uint8Array;
-    try {
-      echo = await this.transport.read(1, this.options.echoTimeoutMs);
-    } catch (error) {
-      if (error instanceof SerialTimeoutError) {
-        this.trace.error(`no echo within ${this.options.echoTimeoutMs} ms`, [byte]);
-        throw new AdsError("IFH-0018", `no local echo for 0x${hexByte(byte)} (ADS powered and wired?)`);
-      }
-      throw error;
-    }
-    if (echo.length < 1) {
-      this.trace.error(`no echo within ${this.options.echoTimeoutMs} ms`, [byte]);
-      throw new AdsError("IFH-0018", `no local echo for 0x${hexByte(byte)} (ADS powered and wired?)`);
-    }
-    const ok = echo[0] === byte;
-    this.trace.echo([echo[0]], ok, ok ? undefined : `expected ${hexByte(byte)}`);
-    if (!ok) {
-      throw new AdsError("IFH-0003", `echo mismatch: sent 0x${hexByte(byte)}, read 0x${hexByte(echo[0])}`);
+    if (line === "K") {
+      await this.setDtr(true, "send on K");
+      await this.transport.write(Uint8Array.of(byte));
+      this.trace.tx([byte], note);
+      await this.options.waitPrecise(this.byteTimeMs(1) + this.options.dtrHoldMs);
+      await this.listen();
+    } else {
+      await this.listen();
+      await this.transport.write(Uint8Array.of(byte));
+      this.trace.tx([byte], note ? `${note} (on L)` : "on L");
     }
   }
 
@@ -105,8 +132,11 @@ export class AdsLine {
   async readByte(timeoutMs: number, note?: string): Promise<number> {
     const value = await this.tryReadByte(timeoutMs, note);
     if (value === null) {
-      this.trace.error(`no byte within ${timeoutMs} ms${note ? " (" + note + ")" : ""}`);
-      throw new AdsError("IFH-0009", `ECU did not answer within ${timeoutMs} ms${note ? " (" + note + ")" : ""}`);
+      this.trace.error(`no byte within ${Math.round(timeoutMs)} ms${note ? " (" + note + ")" : ""}`);
+      throw new AdsError(
+        "IFH-0009",
+        `ECU did not answer within ${Math.round(timeoutMs)} ms${note ? " (" + note + ")" : ""}`
+      );
     }
     return value;
   }
@@ -124,6 +154,20 @@ export class AdsLine {
     this.trace.rx([data[0]], note);
     return data[0];
   }
+}
+
+/** Short timer then busy-wait: browsers clamp timers to ~1-4 ms. */
+export function makeWaitPrecise(now: () => number): (ms: number) => Promise<void> {
+  return async (ms: number) => {
+    if (ms <= 0) return;
+    const end = now() + ms;
+    if (ms > 6) {
+      await new Promise((resolve) => setTimeout(resolve, ms - 4));
+    }
+    while (now() < end) {
+      /* spin */
+    }
+  };
 }
 
 export function hexByte(value: number): string {

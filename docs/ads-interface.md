@@ -14,30 +14,47 @@ KWP1281 ECU only (`packages/ediabas/interface-serial/src/ads/__tests__`).
   `TX`, `ECHO` (OK / MISMATCH), `RX`, `DTR`, `BREAK`, `BAUD`, `INFO`, `ERR`.
   Lines also go to the logger, category `PROBE.ads`, level debug.
 
+## The hardware (classic BMW ADS, discrete transistors)
+
+DTR selects the direction; there is no local echo:
+
+| DTR  | TXD drives          | RXD                          |
+|------|---------------------|------------------------------|
+| high | K (pin 20) via Q4/Q5, L held off by Q7 | clamped by Q8: nothing received |
+| low  | L (pin 15) via Q6   | follows K via comparator Q1..Q3 |
+
 ## Line handling
 
-1. DTR set high once and held for the whole session (option: invert DTR).
+1. DTR low (listen) while idle.
 2. 5-baud wake of the address with UART break on TXD (one continuous break per
-   run of zero bits, 200 ms per bit).
-3. Sync: `0x00` break residue is skipped. `0x55` accepts the current speed.
+   run of zero bits, 200 ms per bit). Default on **L** (DTR low), as EdiabasLib
+   concept 2 (`SendWakeAddress5Baud(addr, setDtr=false)`). Option: on **K**
+   (DTR high, dropped at the stop bit). K and L cannot be pulsed together.
+3. Sync: `0x55` accepts the current speed (a `0x00` break residue is skipped).
    A byte with `(b & 0x87) == 0x85` read at 9600 means the ECU uses 10400:
    the wake is retried at 10400 after 2.6 s (Web Serial reopens the port to
    change speed, too slow to catch KW1 on the same wake).
 4. KW1, KW2 (500 ms), wait W4 = 40 ms, send `~KW2`. An optional `~address`
    from the ECU is accepted before the first block.
-5. KWP1281 blocks `[len, counter, title, data…, 0x03]`, each byte except the
-   final `0x03` acknowledged with its complement (55 ms + 20 ms USB margin).
-6. Every byte sent is read back as the local echo and compared:
-   no echo → `IFH-0018`, wrong echo → `IFH-0003`, ECU silent → `IFH-0009`.
+5. Every byte for the ECU: DTR high, write, wait the byte time (1.04 ms at
+   9600) + `dtrHoldMs` (0.3 ms, EdiabasLib `ObdDtrTimeCorrCom`), DTR low, then
+   read the ECU's complement (55 ms + 20 ms USB margin). Option: data on L
+   with DTR kept low (only if the ECU takes data on its RXD pin 15).
+6. KWP1281 blocks `[len, counter, title, data…, 0x03]`, each byte except the
+   final `0x03` acknowledged with its complement.
 7. ACK block keep-alive every 500 ms when idle; "end output" (0x06) on
-   disconnect.
+   disconnect. Errors: ECU silent or bad ack → `IFH-0009`.
 
 ## Known risks to check on the car
 
+- **DTR drop timing.** In the browser, `write()` resolves when the byte is
+  handed to the driver, and `setSignals()` is a USB control transfer: DTR may
+  fall 1–3 ms after the stop bit instead of 0.3 ms. If the ECU answers faster,
+  its complement is clamped and lost (trace: `TX`, `DTR LOW`, then
+  `ERR no byte … (ack)`). Compare with a scope on DTR and K; then try
+  "Data bytes on L" or the gateway mode.
 - FTDI latency timer (16 ms by default, not reachable from the browser) eats
-  into the 55 ms byte window. If acks time out, set it to 1–2 ms in the
+  into the 55 ms receive window. If acks time out, set it to 1–2 ms in the
   Windows driver (Device Manager → Port settings → Advanced).
-- Whether DTR must stay high after the wake, or be low/toggled while
-  sending, depends on the breadboard: compare the trace with a scope.
-- The DDE 2.1 may speak Bosch KW-71 rather than KWP1281; the block layer is
-  the same family (complement acks, 0x03 end) but titles may differ.
+- The DDE 2.1 may expect the wake on K, or speak Bosch KW-71 rather than
+  KWP1281; the block layer is the same family (complement acks, 0x03 end).

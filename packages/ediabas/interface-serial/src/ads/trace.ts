@@ -8,9 +8,11 @@
  *
  * Kinds:
  *   TX    byte(s) written to the UART
- *   ECHO  the local half-duplex echo read back (OK / MISMATCH)
+ *   ECHO  a local echo, when the interface has one (the classic ADS does
+ *         not: RXD is clamped while DTR is high)
  *   RX    byte(s) received from the ECU
- *   DTR   DTR level change (logical level, before any inversion)
+ *   DTR   DTR level change (logical level, before any inversion):
+ *         HIGH = send on K, LOW = listen on K / TXD on L
  *   BREAK TXD held low (break) for the given duration — 5-baud wake bits
  *   BAUD  UART reconfiguration
  *   INFO  free text (state machine steps)

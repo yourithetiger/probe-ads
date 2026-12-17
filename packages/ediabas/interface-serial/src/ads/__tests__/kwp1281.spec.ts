@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { AdsError } from "../errors.js";
 import { Kwp1281Session, type Kwp1281SessionOptions } from "../kwp1281.js";
 import { AdsTrace } from "../trace.js";
 import { FakeAdsEcu, type FakeEcuOptions } from "./fakeAdsEcu.js";
@@ -13,6 +12,9 @@ function makeSession(extra: Partial<Kwp1281SessionOptions> = {}) {
     trace,
     timing: { keepAliveMs: 0 },
     delay: async (ms) => {
+      clock += Math.max(0, ms);
+    },
+    waitPrecise: async (ms) => {
       clock += Math.max(0, ms);
     },
     now: () => clock,
@@ -29,29 +31,81 @@ function makeEcu(options: FakeEcuOptions = {}) {
 }
 
 describe("Kwp1281Session over ADS", () => {
-  it("wakes 0x10 with one continuous break per zero run and DTR held high", async () => {
+  it("wakes 0x10 on L (DTR low) with one continuous break per zero run", async () => {
     const ecu = makeEcu();
     const { session } = makeSession();
     await session.transmit(ecu, Uint8Array.from([0x04, 0x00, 0x01, 0x33]));
     // 0x10 LSB first: start 0, 0000, 1, 000, stop → runs 0×5, 1×1, 0×3.
-    expect(ecu.breaks).toEqual([1000, 600]);
-    expect(ecu.dtr).toEqual([true]);
+    expect(ecu.breaks).toEqual([
+      { ms: 1000, line: "L" },
+      { ms: 600, line: "L" }
+    ]);
     expect(ecu.bauds[0]).toBe(9600);
+  });
+
+  it("can wake on K instead (DTR high), then listens for the sync", async () => {
+    const ecu = makeEcu({ wakeLine: "K" });
+    const { session } = makeSession({ wakeLine: "K" });
+    await session.transmit(ecu, Uint8Array.from([0x04, 0x00, 0x01, 0x33]));
+    expect(ecu.wakeLines).toEqual(["K", "K"]);
+    expect(ecu.clampedReads).toBe(0);
+  });
+
+  it("an ECU listening on K only does not answer an L wake", async () => {
+    const ecu = makeEcu({ wakeLine: "K" });
+    const { session } = makeSession();
+    await expect(session.transmit(ecu, Uint8Array.from([0x04, 0x00, 0x01]))).rejects.toMatchObject({
+      code: "IFH-0009"
+    });
+  });
+
+  it("sends every byte on K with DTR high and drops DTR before reading", async () => {
+    const ecu = makeEcu();
+    const { session } = makeSession();
+    await session.transmit(ecu, Uint8Array.from([0x04, 0x00, 0x01, 0x33]));
+    expect(ecu.writes.length).toBeGreaterThan(5);
+    expect(ecu.writes.every((w) => w.dtr)).toBe(true);
+    expect(ecu.clampedReads).toBe(0);
+    // DTR toggles high/low around each byte.
+    const highs = ecu.dtrChanges.filter((d) => d).length;
+    expect(highs).toBe(ecu.writes.length);
+  });
+
+  it("sendLine L keeps DTR low and sends on L (ECU that takes data on L)", async () => {
+    const ecu = makeEcu({ dataOnL: true });
+    const { session } = makeSession({ sendLine: "L" });
+    const answer = await session.transmit(ecu, Uint8Array.from([0x04, 0x00, 0x01, 0x33]));
+    expect(answer[2]).toBe(0xfc);
+    expect(ecu.writes.every((w) => !w.dtr)).toBe(true);
+  });
+
+  it("holds DTR for the byte time + dtrHoldMs after each write", async () => {
+    const waits: number[] = [];
+    const ecu = makeEcu();
+    const { session } = makeSession({
+      waitPrecise: async (ms) => {
+        waits.push(ms);
+      },
+      timing: { keepAliveMs: 0, dtrHoldMs: 0.5 }
+    });
+    await session.transmit(ecu, Uint8Array.from([0x04, 0x00, 0x01, 0x33]));
+    // 10 bits at 9600 = 1.0417 ms + 0.5
+    expect(waits[0]).toBeCloseTo(1.5417, 3);
   });
 
   it("answers ~KW2 after W4, collects key bytes and ID blocks", async () => {
     const ecu = makeEcu({ kw1: 0x81, kw2: 0x8a, idBlocks: [[0xf6, 0x41], [0xf6, 0x42]] });
     const { session, trace } = makeSession();
     await session.transmit(ecu, Uint8Array.from([0x04, 0x00, 0x01, 0x33]));
-    expect(ecu.writes[0]).toBe(0x75); // ~0x8A
+    expect(ecu.writes[0].byte).toBe(0x75); // ~0x8A
     expect(Array.from(session.getKeyBytes())).toEqual([
       0x01, 0x0a, 0x09, 0x03,
       0x04, 0x01, 0xf6, 0x41, 0x03,
       0x04, 0x03, 0xf6, 0x42, 0x03
     ]);
     const lines = trace.format();
-    expect(lines).toMatch(/TX\s+75\s+~KW2/);
-    expect(lines).toMatch(/ECHO\s+75\s+OK/);
+    expect(lines).toMatch(/DTR\s+HIGH send on K\n.*TX\s+75\s+~KW2\n.*DTR\s+LOW listen on K/);
+    expect(lines).not.toMatch(/ECHO/);
     expect(lines).toMatch(/RX\s+55\s+sync\?/);
   });
 
@@ -92,26 +146,8 @@ describe("Kwp1281Session over ADS", () => {
     expect(elapsed()).toBeGreaterThanOrEqual(2600);
   });
 
-  it("fails with IFH-0018 when there is no local echo (ADS not powered)", async () => {
-    const ecu = makeEcu({ echo: false });
-    const { session } = makeSession();
-    await expect(session.transmit(ecu, Uint8Array.from([0x04, 0x00, 0x01, 0x33]))).rejects.toMatchObject({
-      code: "IFH-0018"
-    });
-  });
-
-  it("fails with IFH-0003 on an echo mismatch", async () => {
-    const ecu = makeEcu({ corruptEchoAt: 0 });
-    const { session, trace } = makeSession();
-    const err = await session.transmit(ecu, Uint8Array.from([0x04, 0x00, 0x01])).catch((e) => e);
-    expect(err).toBeInstanceOf(AdsError);
-    expect(trace.format()).toMatch(/ECHO\s+74\s+MISMATCH/);
-  });
-
   it("fails with IFH-0009 when nobody answers the wake", async () => {
-    const ecu = new FakeAdsEcu({ ecuBaud: 9600 });
-    // Never answer: pretend the ECU is on neither speed.
-    (ecu as unknown as { emitSyncIfWaking: () => void }).emitSyncIfWaking = () => {};
+    const ecu = new FakeAdsEcu({ silent: true });
     const { session } = makeSession();
     await expect(session.transmit(ecu, Uint8Array.from([0x04, 0x00, 0x01]))).rejects.toMatchObject({
       code: "IFH-0009"

@@ -32,9 +32,11 @@ describe("SerialInterface concept 2 over ADS", () => {
     expect(ecu.ended).toBe(true);
 
     const trace = iface.getAdsTrace();
-    expect(trace).toMatch(/DTR\s+HIGH/);
-    expect(trace).toMatch(/BREAK\s+1000 ms/);
+    expect(trace).toMatch(/DTR\s+LOW/);
+    expect(trace).toMatch(/BREAK\s+1000 ms L low/);
     expect(trace).toMatch(/TX\s+75\s+~KW2/);
+    expect(trace).toMatch(/DTR\s+HIGH send on K/);
+    expect(ecu.clampedReads).toBe(0);
     expect(lines.length).toBeGreaterThan(10);
   }, 15000);
 });

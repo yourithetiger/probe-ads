@@ -136,8 +136,11 @@ export interface WebConfig {
      * — the probe will time out and the connection falls back, but it slows startup.
      */
     probeAdapterOnConnect?: boolean;
-    /** ADS interface only: DTR drives the L-line enable through an inverter. */
+    /** ADS interface only: extra inverting stage on DTR. */
     adsInvertDtr?: boolean;
+    adsWakeLine?: "K" | "L";
+    adsSendLine?: "K" | "L";
+    adsDtrHoldMs?: number;
   };
   gateway?: {
     /**

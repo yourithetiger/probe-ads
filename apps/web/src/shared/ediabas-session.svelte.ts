@@ -206,7 +206,14 @@ export function createEdiabasSession(owner: string, app: SessionApp) {
         timeoutMs: s.timeoutMs ?? 5000,
         transport: new WebSerialTransport(port),
         probeAdapterOnConnect: false,
-        ads: { enabled: true, invertDtr: s.adsInvertDtr ?? false, traceSink: adsTraceSink },
+        ads: {
+          enabled: true,
+          invertDtr: s.adsInvertDtr ?? false,
+          wakeLine: s.adsWakeLine ?? 'L',
+          sendLine: s.adsSendLine ?? 'K',
+          dtrHoldMs: s.adsDtrHoldMs,
+          traceSink: adsTraceSink,
+        },
       });
       setAdsTraceSource(iface);
       await startEmbeddedSession(iface, async () => {

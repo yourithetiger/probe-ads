@@ -1,5 +1,5 @@
 export { AdsError, type AdsErrorCode } from "./errors.js";
-export { AdsLine, type AdsLineOptions } from "./adsLine.js";
+export { AdsLine, makeWaitPrecise, type AdsLineOptions, type AdsLineSelect } from "./adsLine.js";
 export {
   AdsTrace,
   formatAdsTraceEntry,
