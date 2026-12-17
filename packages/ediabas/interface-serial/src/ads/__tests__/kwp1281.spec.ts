@@ -185,4 +185,42 @@ describe("Kwp1281Session over ADS", () => {
     const answer = await session.transmit(ecu, Uint8Array.from([0x04, 0x00, 0x01, 0x55]));
     expect(answer[2]).toBe(0xfc);
   });
+
+  describe("echo mode (R14 removed, DTR fixed high after the wake)", () => {
+    it("wakes on L, raises DTR once and keeps it high, checks every echo", async () => {
+      const ecu = makeEcu({ echo: true });
+      const { session, trace } = makeSession({ echo: true });
+      const answer = await session.transmit(ecu, Uint8Array.from([0x04, 0x00, 0x01, 0x33]));
+      expect(answer[2]).toBe(0xfc);
+      expect(ecu.wakeLines).toEqual(["L", "L"]);
+      // DTR: low for the wake, then high once, never toggled per byte.
+      expect(ecu.dtrChanges).toEqual([false, true]);
+      expect(ecu.writes.every((w) => w.dtr)).toBe(true);
+      expect(trace.format()).toMatch(/TX\s+75\s+~KW2\n.*ECHO\s+75\s+OK/);
+    });
+
+    it("works with the wake on K too", async () => {
+      const ecu = makeEcu({ echo: true, wakeLine: "K" });
+      const { session } = makeSession({ echo: true, wakeLine: "K" });
+      await session.transmit(ecu, Uint8Array.from([0x04, 0x00, 0x01, 0x33]));
+      expect(ecu.dtrChanges).toEqual([false, true]); // idle low, then high for good
+    });
+
+    it("says R14 may still be fitted when nothing is received with DTR high", async () => {
+      const ecu = makeEcu({ echo: false });
+      const { session } = makeSession({ echo: true });
+      const err = await session.transmit(ecu, Uint8Array.from([0x04, 0x00, 0x01])).catch((e) => e);
+      expect(err.code).toBe("IFH-0009");
+      expect(err.message).toMatch(/R14/);
+    });
+
+    it("fails with IFH-0003 on an echo mismatch", async () => {
+      const ecu = makeEcu({ echo: true, corruptEchoAt: 0 });
+      const { session, trace } = makeSession({ echo: true });
+      await expect(session.transmit(ecu, Uint8Array.from([0x04, 0x00, 0x01]))).rejects.toMatchObject({
+        code: "IFH-0003"
+      });
+      expect(trace.format()).toMatch(/ECHO\s+74\s+MISMATCH/);
+    });
+  });
 });

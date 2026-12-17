@@ -42,6 +42,8 @@ export interface SerialConfig {
   adsSendLine?: "K" | "L";
   /** ADS interface only: DTR hold after each byte's stop bit, ms (default 0.3). */
   adsDtrHoldMs?: number;
+  /** ADS interface only: RXD clamp removed (R14 out), DTR fixed high after the wake, echo checked. */
+  adsEchoMode?: boolean;
 }
 
 export interface GatewayConfig {

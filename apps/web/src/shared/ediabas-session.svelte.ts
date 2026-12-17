@@ -212,6 +212,7 @@ export function createEdiabasSession(owner: string, app: SessionApp) {
           wakeLine: s.adsWakeLine ?? 'L',
           sendLine: s.adsSendLine ?? 'K',
           dtrHoldMs: s.adsDtrHoldMs,
+          echoMode: s.adsEchoMode ?? false,
           traceSink: adsTraceSink,
         },
       });

@@ -207,6 +207,7 @@
             <select
               class="mt-0.5 w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-sm text-ink focus:border-primary-hi focus:outline-hidden focus:ring-2 focus:ring-primary-hi/20"
               bind:value={config.serial.adsSendLine}
+              disabled={config.serial.adsEchoMode}
             >
               <option value="K">K line (DTR high per byte) — default</option>
               <option value="L">L line (DTR stays low)</option>
@@ -226,6 +227,14 @@
           <label class="flex items-center gap-2 self-end text-xs text-muted">
             <input type="checkbox" bind:checked={config.serial.adsInvertDtr} />
             Invert DTR (extra inverting stage)
+          </label>
+          <label class="col-span-2 flex items-start gap-2 text-xs text-muted">
+            <input type="checkbox" class="mt-0.5" bind:checked={config.serial.adsEchoMode} />
+            <span>
+              Echo present, DTR fixed after init (RXD clamp removed, e.g. R14 out).
+              DTR goes high once after the wake and stays high; data on K, every
+              byte's echo is checked. Ignores "Data bytes on" and "DTR hold".
+            </span>
           </label>
         </div>
       {/if}

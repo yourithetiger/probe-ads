@@ -85,6 +85,11 @@ export type Kwp1281SessionOptions = {
   wakeLine?: AdsLineSelect;
   /** Line that carries our data bytes. Default "K" (DTR toggled per byte). */
   sendLine?: AdsLineSelect;
+  /**
+   * Echo mode (RXD clamp removed from the ADS): DTR high once after the wake
+   * and kept high, data on K, local echo read and checked. No per-byte DTR.
+   */
+  echo?: boolean;
   /** Wake retries per baud before giving up. Default 1. */
   wakeAttemptsPerBaud?: number;
   trace?: AdsTrace;
@@ -116,6 +121,7 @@ export class Kwp1281Session {
   private readonly invertDtr: boolean;
   private readonly wakeLine: AdsLineSelect;
   private readonly sendLine: AdsLineSelect;
+  private readonly echo: boolean;
   private readonly waitPrecise: (ms: number) => Promise<void>;
   private readonly wakeAttemptsPerBaud: number;
   private readonly timing: Kwp1281Timing;
@@ -141,7 +147,8 @@ export class Kwp1281Session {
     this.timeoutStdMs = options.timeoutStdMs && options.timeoutStdMs > 0 ? options.timeoutStdMs : 300;
     this.invertDtr = options.invertDtr ?? false;
     this.wakeLine = options.wakeLine ?? "L";
-    this.sendLine = options.sendLine ?? "K";
+    this.echo = options.echo ?? false;
+    this.sendLine = this.echo ? "K" : options.sendLine ?? "K";
     this.wakeAttemptsPerBaud = Math.max(1, options.wakeAttemptsPerBaud ?? 1);
     this.trace = options.trace ?? new AdsTrace();
     this.timing = { ...DEFAULT_KWP1281_TIMING, ...options.timing };
@@ -239,7 +246,8 @@ export class Kwp1281Session {
       invertDtr: this.invertDtr,
       dtrHoldMs: this.timing.dtrHoldMs,
       delay: this.delay,
-      waitPrecise: this.waitPrecise
+      waitPrecise: this.waitPrecise,
+      echo: this.echo
     });
   }
 
@@ -286,6 +294,11 @@ export class Kwp1281Session {
           lastError = error as Error;
           this.trace.error(`wake at ${baud} failed: ${lastError.message}`);
           this.markComm();
+          if (error instanceof AdsError && (error.code === "IFH-0018" || error.code === "IFH-0003")) {
+            // Echo missing or wrong: the interface is at fault, not the speed.
+            this.ecuConnected = false;
+            throw error;
+          }
         }
       }
     }
@@ -328,7 +341,12 @@ export class Kwp1281Session {
       break;
     }
     if (sync === null) {
-      throw new AdsError("IFH-0009", "no sync byte after 5-baud wake");
+      throw new AdsError(
+        "IFH-0009",
+        this.echo
+          ? "no sync byte after 5-baud wake (echo mode: is R14 really removed? RXD is clamped while DTR is high otherwise)"
+          : "no sync byte after 5-baud wake"
+      );
     }
     if (sync !== 0x55) {
       if (baud === 9600 && (sync & 0x87) === 0x85) {

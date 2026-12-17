@@ -141,6 +141,7 @@ export interface WebConfig {
     adsWakeLine?: "K" | "L";
     adsSendLine?: "K" | "L";
     adsDtrHoldMs?: number;
+    adsEchoMode?: boolean;
   };
   gateway?: {
     /**

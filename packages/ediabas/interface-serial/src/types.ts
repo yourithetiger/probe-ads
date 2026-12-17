@@ -152,6 +152,11 @@ export type SerialInterfaceConfig = {
     sendLine?: "K" | "L";
     /** DTR stays high this long after a byte's stop bit. Default 0.3 ms. */
     dtrHoldMs?: number;
+    /**
+     * Echo mode, for an ADS with the RXD clamp removed (R14 out): DTR high
+     * once after the wake and kept high, data on K, local echo checked.
+     */
+    echoMode?: boolean;
     /** Receives every formatted trace line (TX / ECHO / RX / DTR …) live. */
     traceSink?: (line: string) => void;
   };

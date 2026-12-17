@@ -20,6 +20,14 @@ export type AdsLineOptions = {
    * DTR drop. Defaults to a short timer plus a busy-wait on the clock.
    */
   readonly waitPrecise: (ms: number) => Promise<void>;
+  /**
+   * Echo mode: the RXD clamp (Q8 / R14) is removed, so RXD follows K even
+   * with DTR high. DTR goes high once after the wake and stays high; every
+   * byte sent on K comes back as a local echo, which is read and checked.
+   */
+  readonly echo?: boolean;
+  /** Budget for reading back our own echo (echo mode). Default 250 ms. */
+  readonly echoTimeoutMs?: number;
 };
 
 /**
@@ -63,9 +71,14 @@ export class AdsLine {
     this.trace.dtr(level, note);
   }
 
-  /** Receive mode: DTR low, RXD follows K. */
+  /** Receive mode: DTR low, RXD follows K. In echo mode RXD always follows K: DTR stays high. */
   async listen(note?: string): Promise<void> {
+    if (this.options.echo && this.dtr === true) return;
     await this.setDtr(false, note ?? "listen on K");
+  }
+
+  get echoMode(): boolean {
+    return this.options.echo ?? false;
   }
 
   async purge(): Promise<void> {
@@ -101,7 +114,12 @@ export class AdsLine {
         await this.options.delay(ms);
       }
     }
-    await this.listen("stop bit, listen for sync");
+    if (this.options.echo) {
+      // TXD idles high, so raising DTR now drives nothing: K stays released.
+      await this.setDtr(true, "stop bit, DTR fixed high (echo mode)");
+    } else {
+      await this.listen("stop bit, listen for sync");
+    }
   }
 
   /** UART time of `count` bytes at 8N1, in ms. */
@@ -115,6 +133,13 @@ export class AdsLine {
    */
   async writeByte(value: number, note?: string, line: AdsLineSelect = "K"): Promise<void> {
     const byte = value & 0xff;
+    if (this.options.echo) {
+      await this.setDtr(true, "send on K");
+      await this.transport.write(Uint8Array.of(byte));
+      this.trace.tx([byte], note);
+      await this.readEcho(byte);
+      return;
+    }
     if (line === "K") {
       await this.setDtr(true, "send on K");
       await this.transport.write(Uint8Array.of(byte));
@@ -125,6 +150,26 @@ export class AdsLine {
       await this.listen();
       await this.transport.write(Uint8Array.of(byte));
       this.trace.tx([byte], note ? `${note} (on L)` : "on L");
+    }
+  }
+
+  private async readEcho(byte: number): Promise<void> {
+    const timeout = this.options.echoTimeoutMs ?? 250;
+    let echo: Uint8Array;
+    try {
+      echo = await this.transport.read(1, timeout);
+    } catch (error) {
+      if (error instanceof SerialTimeoutError) echo = new Uint8Array(0);
+      else throw error;
+    }
+    if (echo.length < 1) {
+      this.trace.error(`no echo within ${timeout} ms`, [byte]);
+      throw new AdsError("IFH-0018", `no local echo for 0x${hexByte(byte)} (R14 really removed? ADS powered?)`);
+    }
+    const ok = echo[0] === byte;
+    this.trace.echo([echo[0]], ok, ok ? undefined : `expected ${hexByte(byte)}`);
+    if (!ok) {
+      throw new AdsError("IFH-0003", `echo mismatch: sent 0x${hexByte(byte)}, read 0x${hexByte(echo[0])}`);
     }
   }
 

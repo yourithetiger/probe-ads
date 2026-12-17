@@ -32,6 +32,10 @@ export type FakeEcuOptions = {
   wrongBaudSync?: number;
   /** ECU dead: never answers the wake. */
   silent?: boolean;
+  /** R14 removed: RXD follows K even with DTR high, bytes on K are echoed. */
+  echo?: boolean;
+  /** Corrupt the echo of the n-th written byte (0-based), echo mode. */
+  corruptEchoAt?: number;
 };
 
 type State = "idle" | "waking" | "keys" | "ecuSending" | "testerSending" | "dead";
@@ -52,7 +56,8 @@ export class FakeAdsEcu implements SerialTransport {
   private state: State = "idle";
   private wakeLineUsed: "K" | "L" = "L";
   private baud = 9600;
-  private readonly opts: Required<Omit<FakeEcuOptions, "respond">> & Pick<FakeEcuOptions, "respond">;
+  private readonly opts: Required<Omit<FakeEcuOptions, "respond" | "corruptEchoAt">> &
+    Pick<FakeEcuOptions, "respond" | "corruptEchoAt">;
   private counter = 0;
   private outBlock: number[] = [];
   private outPos = 0;
@@ -72,7 +77,9 @@ export class FakeAdsEcu implements SerialTransport {
       idBlocks: options.idBlocks ?? [[0xf6, 0x32, 0x32, 0x31]],
       respond: options.respond,
       wrongBaudSync: options.wrongBaudSync ?? 0x85,
-      silent: options.silent ?? false
+      silent: options.silent ?? false,
+      echo: options.echo ?? false,
+      corruptEchoAt: options.corruptEchoAt
     };
   }
 
@@ -131,14 +138,18 @@ export class FakeAdsEcu implements SerialTransport {
 
   async write(data: Uint8Array): Promise<void> {
     for (const raw of data) {
+      const index = this.writes.length;
       this.writes.push({ byte: raw, dtr: this.dtr });
       const onK = this.dtr;
+      if (onK && this.opts.echo) {
+        this.rx.push(index === this.opts.corruptEchoAt ? raw ^ 0x01 : raw);
+      }
       if (onK || this.opts.dataOnL) this.onTesterByte(raw);
     }
   }
 
   async read(length: number, _timeoutMs: number): Promise<Uint8Array> {
-    if (this.dtr) {
+    if (this.dtr && !this.opts.echo) {
       this.clampedReads += 1;
       throw new SerialTimeoutError("fake: RXD clamped (DTR high)");
     }
@@ -153,7 +164,7 @@ export class FakeAdsEcu implements SerialTransport {
 
   /** ECU output: held while DTR is high (tester still transmitting). */
   private ecuOut(b: number): void {
-    if (this.dtr) this.inFlight.push(b);
+    if (this.dtr && !this.opts.echo) this.inFlight.push(b);
     else this.rx.push(b);
   }
 

@@ -45,6 +45,18 @@ DTR selects the direction; there is no local echo:
 7. ACK block keep-alive every 500 ms when idle; "end output" (0x06) on
    disconnect. Errors: ECU silent or bad ack → `IFH-0009`.
 
+## Echo mode (hardware option: R14 removed)
+
+Taking R14 out (or putting it on a jumper) leaves Q8 off: RXD follows K
+whatever DTR does. Raising DTR while TXD idles drives nothing (Q4 stays off),
+so DTR can go high right after the wake's stop bit and stay high for the
+whole session: data goes out on K, L stays off (Q7), and every byte comes
+back as a local echo, read and checked (`ECHO … OK/MISMATCH`, `IFH-0018` if
+none, `IFH-0003` if wrong). No per-byte DTR switching, so the browser's DTR
+latency no longer matters. Wake on L (default) or K both work. Setting:
+"Echo present, DTR fixed after init". With R14 still fitted this mode
+receives nothing (`IFH-0009 … is R14 really removed?`).
+
 ## Known risks to check on the car
 
 - **DTR drop timing.** In the browser, `write()` resolves when the byte is

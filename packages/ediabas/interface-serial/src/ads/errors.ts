@@ -1,7 +1,8 @@
 /**
  * ADS driver failures, tagged with the EDIABAS IFH code they correspond to so
  * the trace and the INPA error text line up with what a real EDIABAS prints.
- *   IFH-0003  transmission error
+ *   IFH-0003  transmission error (echo mismatch in echo mode)
+ *   IFH-0018  interface error (no local echo in echo mode)
  *   IFH-0009  ECU not responding (no sync, no key bytes, no block, bad ack)
  *   IFH-0041  configuration error
  */

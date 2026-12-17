@@ -172,7 +172,8 @@ export class SerialInterface extends EdiabasInterface {
       invertDtr: config.ads?.invertDtr ?? false,
       wakeLine: config.ads?.wakeLine ?? "L",
       sendLine: config.ads?.sendLine ?? "K",
-      dtrHoldMs: config.ads?.dtrHoldMs
+      dtrHoldMs: config.ads?.dtrHoldMs,
+      echoMode: config.ads?.echoMode ?? false
     };
     this.adsTrace = new AdsTrace({ sink: config.ads?.traceSink });
   }
@@ -183,6 +184,7 @@ export class SerialInterface extends EdiabasInterface {
     wakeLine: "K" | "L";
     sendLine: "K" | "L";
     dtrHoldMs?: number;
+    echoMode: boolean;
   };
 
   /** True when the cable is an FTDI driving an ADS interface (no K+DCAN probe). */
@@ -838,13 +840,15 @@ export class SerialInterface extends EdiabasInterface {
       invertDtr: this.adsConfig.invertDtr,
       wakeLine: this.adsConfig.wakeLine,
       sendLine: this.adsConfig.sendLine,
+      echo: this.adsConfig.echoMode,
       timing: this.adsConfig.dtrHoldMs !== undefined ? { dtrHoldMs: this.adsConfig.dtrHoldMs } : undefined,
       trace: this.adsTrace
     });
     this.kwp1281Params = key;
     this.adsTrace.info(
       `concept 2 (KWP1281) wake 0x${(parameters[2] & 0xff).toString(16).padStart(2, "0")} on ${this.adsConfig.wakeLine}, ` +
-        `data on ${this.adsConfig.sendLine}, baud ${parameters[1] || 9600}`
+        `data on ${this.adsConfig.echoMode ? "K (echo mode, DTR fixed)" : this.adsConfig.sendLine}, ` +
+        `baud ${parameters[1] || 9600}`
     );
   }
 
